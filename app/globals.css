@@ -11,6 +11,7 @@
   --near: #9a5f06;
   --near-soft: #fdf2df;
   --ok: #2d7a57;
+  --ok-soft: #e3f3ea;
   --track: #e3e8ef;
   color-scheme: light;
 }
@@ -29,6 +30,7 @@
     --near: #e6b04a;
     --near-soft: #352a14;
     --ok: #6cc99b;
+    --ok-soft: #173326;
     --track: #2a3240;
     color-scheme: dark;
   }
@@ -104,6 +106,33 @@ button:focus-visible, input:focus-visible, .hit:focus-visible {
   font-size: 0.9375rem;
 }
 .notice.bad { border-color: var(--low); color: var(--low); }
+
+/* Data feed bar */
+.feed {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin: 0 0 20px; padding: 10px 14px;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
+  font-size: 0.875rem; color: var(--muted);
+}
+.feed b { color: var(--ink); }
+.feed .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.feed.on .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); animation: pulse 2s infinite; }
+.feed.off { border-color: var(--near); }
+.feed.off .dot { background: var(--near); }
+.feed-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+.feed-actions button { padding: 6px 12px; font-size: 0.8125rem; }
+button.link { border: 0; background: transparent; color: var(--action); padding: 6px 4px; text-decoration: underline; }
+.token-box { display: flex; gap: 8px; flex-basis: 100%; }
+.token-box input {
+  flex: 1; font: inherit; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+}
+.live-dot {
+  display: inline-block; width: 6px; height: 6px; margin-left: 6px; vertical-align: middle;
+  border-radius: 50%; background: var(--ok); animation: pulse 2s infinite;
+}
+@keyframes pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .feed.on .dot, .live-dot { animation: none; } }
 
 /* Login page */
 .login {
@@ -218,6 +247,49 @@ h2 { font-size: 1.125rem; margin: 0 0 12px; }
 .status.at_low { color: var(--low); font-weight: 600; }
 .status.near_low { color: var(--near); font-weight: 600; }
 .status.error { color: var(--low); }
+
+/* Verdict pill */
+.verdict-cell { white-space: nowrap; }
+.verdict {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}
+.verdict.buy { color: var(--ok); background: var(--ok-soft); }
+.verdict.wait { color: var(--near); background: var(--near-soft); }
+.verdict.no { color: var(--low); background: var(--low-soft); }
+
+.verdict-cell .next { color: var(--ok); }
+
+/* Tranche buy rule */
+.rule {
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--ok);
+  border-left-width: 4px;
+  background: var(--ok-soft);
+  font-size: 0.9375rem;
+}
+.rule strong { color: var(--ok); }
+.rule ol { margin: 6px 0 0; padding-left: 20px; }
+.rule li { margin: 2px 0; }
+
+/* Reversal signal columns */
+.stocks td.sig { white-space: nowrap; }
+.sig .val { font-weight: 600; }
+.sig .mark { display: inline-block; width: 1.1em; font-weight: 700; }
+.sig.on .val { color: var(--ok); }
+.sig.off .val { color: var(--ink); }
+.sig.off .mark { color: var(--muted); }
+.sig .sub { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+.score strong { font-size: 1rem; color: var(--muted); }
+.score.s2 strong { color: var(--near); }
+.score.s3 strong, .score.s4 strong { color: var(--ok); }
+.stocks thead th[title] { cursor: help; }
 
 .remove {
   border: 0; background: transparent; color: var(--muted);

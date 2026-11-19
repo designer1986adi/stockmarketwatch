@@ -1,4 +1,6 @@
 import YahooFinance from "yahoo-finance2";
+import { computeSignals, type SignalBar, type Signals } from "@/lib/signals";
+import { dailyCandles } from "@/lib/upstox";
 
 // Unofficial Yahoo Finance data. Good for personal use; switch to a broker API
 // (Upstox, Angel One, Dhan, Kite) if you turn this into a product.
@@ -17,6 +19,7 @@ export type LowCheck = {
   status: LowStatus;
   low52w?: number;     // lowest low of the last 52 weeks, including today
   avg52w?: number;     // average daily close over the last 52 weeks
+  signals?: Signals;   // reversal signals (base, DMA, RSI, volume)
 };
 
 export type CheckRules = {
@@ -66,17 +69,46 @@ export function evaluateBars(symbol: string, bars: Bar[], livePrice: number | un
   };
 }
 
-export async function checkStock(symbol: string, rules: CheckRules): Promise<LowCheck> {
+export type DataSource = "upstox" | "yahoo";
+
+async function yahooBars(symbol: string, from: Date): Promise<{ bars: SignalBar[]; livePrice?: number }> {
+  const result = await yf.chart(symbol, { period1: from, interval: "1d" });
+  const bars = result.quotes
+    .filter((q) => q.low != null && q.high != null && q.close != null)
+    .map((q) => ({ ...q, open: q.open ?? q.close, volume: q.volume ?? 0 })) as SignalBar[];
+  return { bars, livePrice: result.meta.regularMarketPrice };
+}
+
+/**
+ * upstox: when given (valid token + instrument key), prices come from Upstox in real time;
+ * if that call fails, or it isn't given, Yahoo is used instead.
+ */
+export async function checkStock(
+  symbol: string,
+  rules: CheckRules,
+  upstox?: { token: string; instrumentKey: string; livePrice?: number },
+): Promise<LowCheck & { source: DataSource }> {
   const yearAgo = new Date();
   yearAgo.setFullYear(yearAgo.getFullYear() - 1);
   const threeMonthsAgo = new Date();
   threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
 
-  const result = await yf.chart(symbol, { period1: yearAgo, interval: "1d" });
-  const yearBars = result.quotes.filter(
-    (q) => q.low != null && q.high != null && q.close != null,
-  ) as Bar[];
-  const livePrice = result.meta.regularMarketPrice;
+  let yearBars: SignalBar[] | null = null;
+  let livePrice: number | undefined;
+  let source: DataSource = "yahoo";
+  if (upstox) {
+    try {
+      yearBars = await dailyCandles(upstox.instrumentKey, yearAgo, upstox.token);
+      livePrice = upstox.livePrice ?? yearBars[yearBars.length - 1]?.close;
+      source = "upstox";
+    } catch {
+      yearBars = null; // fall back to Yahoo below
+    }
+  }
+  if (!yearBars || yearBars.length < 20) {
+    ({ bars: yearBars, livePrice } = await yahooBars(symbol, yearAgo));
+    source = "yahoo";
+  }
 
   const check = evaluateBars(
     symbol,
@@ -89,7 +121,26 @@ export async function checkStock(symbol: string, rules: CheckRules): Promise<Low
   if (livePrice != null) low52w = Math.min(low52w, livePrice);
   const avg52w = yearBars.reduce((sum, b) => sum + b.close, 0) / yearBars.length;
 
-  return { ...check, low52w, avg52w };
+  // Use the live price as today's close so the signals reflect the latest move.
+  const signalBars = yearBars.slice();
+  if (livePrice != null && signalBars.length) {
+    const t = signalBars[signalBars.length - 1];
+    signalBars[signalBars.length - 1] = { ...t, close: livePrice, low: Math.min(t.low, livePrice), high: Math.max(t.high, livePrice) };
+  }
+  const signals = computeSignals(signalBars, check.low3m);
+
+  return { ...check, low52w, avg52w, signals, source };
+}
+
+/** Latest prices from Yahoo for many symbols at once (fallback for the live page). */
+export async function yahooLastPrices(symbols: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!symbols.length) return out;
+  const quotes = await yf.quote(symbols, { fields: ["symbol", "regularMarketPrice"] }, { validateResult: false });
+  for (const q of Array.isArray(quotes) ? quotes : [quotes]) {
+    if (q?.symbol && typeof q.regularMarketPrice === "number") out.set(q.symbol, q.regularMarketPrice);
+  }
+  return out;
 }
 
 export type SearchHit = { symbol: string; name: string; exchange: "NSE" | "BSE" };

@@ -1,5 +1,6 @@
 import { db, type StockRow } from "@/lib/supabase";
-import { checkStock, exchangesFromEnv, rulesFromEnv, type LowCheck, type CheckRules } from "@/lib/market";
+import { checkStock, exchangesFromEnv, rulesFromEnv, type LowCheck, type CheckRules, type DataSource } from "@/lib/market";
+import { findInstrumentKey, lastPrices, upstoxToken } from "@/lib/upstox";
 import { sendTelegram, escapeHtml } from "@/lib/telegram";
 
 export function todayIST(): string {
@@ -8,8 +9,9 @@ export function todayIST(): string {
 
 const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 
-function checkToColumns(c: LowCheck) {
+function checkToColumns(c: LowCheck & { source?: DataSource }) {
   return {
+    data_source: c.source ?? null,
     last_price: c.price,
     low_3m: c.low3m,
     low_3m_date: c.low3mDate,
@@ -18,15 +20,42 @@ function checkToColumns(c: LowCheck) {
     avg_52w: c.avg52w != null ? Number(c.avg52w.toFixed(2)) : null,
     distance_pct: Number(c.distancePct.toFixed(2)),
     status: c.status,
+    signals: c.signals ?? null,
     last_checked_at: new Date().toISOString(),
     last_error: null,
   };
 }
 
+/**
+ * Makes sure each stock has its Upstox instrument key (looked up once, then saved).
+ * Returns the keys by stock id. Empty when there's no Upstox token today.
+ */
+export async function ensureUpstoxKeys(
+  stocks: Pick<StockRow, "id" | "symbol" | "upstox_key">[],
+  token: string | null,
+): Promise<Map<string, string>> {
+  const keys = new Map<string, string>();
+  if (!token) return keys;
+  await mapLimited(stocks, 3, async (s) => {
+    let key = s.upstox_key;
+    if (!key) {
+      key = await findInstrumentKey(s.symbol, token).catch(() => null);
+      if (key) await db().from("stocks").update({ upstox_key: key }).eq("id", s.id);
+    }
+    if (key) keys.set(s.id, key);
+  });
+  return keys;
+}
+
 /** Refreshes one stock's numbers without sending alerts (used right after adding it). */
-export async function refreshStock(stock: Pick<StockRow, "id" | "symbol">, rules: CheckRules = rulesFromEnv()) {
+export async function refreshStock(
+  stock: Pick<StockRow, "id" | "symbol" | "upstox_key">,
+  rules: CheckRules = rulesFromEnv(),
+) {
   try {
-    const c = await checkStock(stock.symbol, rules);
+    const token = await upstoxToken();
+    const key = (await ensureUpstoxKeys([stock], token)).get(stock.id);
+    const c = await checkStock(stock.symbol, rules, token && key ? { token, instrumentKey: key } : undefined);
     const { error } = await db().from("stocks").update(checkToColumns(c)).eq("id", stock.id);
     if (error) throw new Error(`Couldn't save prices: ${error.message}`);
   } catch (e) {
@@ -53,6 +82,7 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
 }
 
 export type CheckSummary = {
+  source: DataSource | "mixed";
   checked: number;
   failed: number;
   alerts: { symbol: string; kind: string; price: number }[];
@@ -68,9 +98,16 @@ export async function runCheck(): Promise<CheckSummary> {
   if (error) throw new Error(error.message);
   const stocks = (data ?? []) as StockRow[];
 
+  // Upstox (real time) when today's token is approved; Yahoo otherwise.
+  const token = await upstoxToken();
+  const keys = await ensureUpstoxKeys(stocks, token);
+  const ltp = token && keys.size ? await lastPrices([...keys.values()], token).catch(() => new Map<string, number>()) : new Map<string, number>();
+
   const outcomes: Outcome[] = await mapLimited(stocks, 4, async (stock) => {
     try {
-      return { stock, check: await checkStock(stock.symbol, rules) };
+      const key = keys.get(stock.id);
+      const upstox = token && key ? { token, instrumentKey: key, livePrice: ltp.get(key) } : undefined;
+      return { stock, check: await checkStock(stock.symbol, rules, upstox) };
     } catch (e) {
       return { stock, error: e instanceof Error ? e.message : String(e) };
     }
@@ -100,7 +137,9 @@ export async function runCheck(): Promise<CheckSummary> {
     return stock.last_alert_status === "near_low" && check.status === "at_low";
   }) as Required<Pick<Outcome, "stock" | "check">>[];
 
+  const sources = new Set(outcomes.map((o) => (o.check as (LowCheck & { source?: DataSource }) | undefined)?.source).filter(Boolean));
   const summary: CheckSummary = {
+    source: sources.size > 1 ? "mixed" : sources.has("upstox") ? "upstox" : "yahoo",
     checked: outcomes.filter((o) => o.check).length,
     failed: outcomes.filter((o) => o.error).length,
     alerts: [],

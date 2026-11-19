@@ -2,19 +2,38 @@ name: Check 3-month lows
 
 on:
   schedule:
-    # Every 30 minutes during NSE hours, Mon–Fri (times are UTC; IST = UTC+5:30)
-    # 04:00–09:30 UTC ≈ 09:30–15:00 IST
-    - cron: "0,30 4-9 * * 1-5"
-    # One final check after close, 15:35 IST
-    - cron: "5 10 * * 1-5"
-  workflow_dispatch: {}   # lets you run it by hand from the Actions tab
+    # Times are UTC (IST = UTC+5:30), Mon–Fri.
+    # 08:30 IST: ask Upstox for today's token (you approve it on WhatsApp / the Upstox app)
+    - cron: "0 3 * * 1-5"
+    # Every 5 minutes, 09:15–15:30 IST (GitHub's minimum; runs can be a few minutes late)
+    - cron: "45,50,55 3 * * 1-5"
+    - cron: "*/5 4-9 * * 1-5"
+    - cron: "0,5 10 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "check = run the price check, upstox = send Upstox approval request"
+        default: check
+        type: choice
+        options: [check, upstox]
 
 jobs:
-  check:
+  run:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Request Upstox token
+        if: github.event.schedule == '0 3 * * 1-5' || inputs.task == 'upstox'
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl --fail-with-body -sS --max-time 180 --retry 2 --retry-delay 20 -X POST \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${APP_URL%/}/api/upstox/request"
+
       - name: Call /api/check
+        if: github.event.schedule != '0 3 * * 1-5' && inputs.task != 'upstox'
         env:
           APP_URL: ${{ secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}

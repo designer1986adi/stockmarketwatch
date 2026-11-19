@@ -4,11 +4,12 @@ A small web app that watches the NSE/BSE shares you pick and sends you a
 Telegram message when one falls to its **3-month low**.
 
 - **Watchlist page**: search and add stocks, see where each price sits in its 3-month range.
-- **Scheduled check**: runs every 30 minutes in market hours (GitHub Actions).
+- **Live prices**: real time from Upstox (refreshing every 5 s on the page), with Yahoo Finance as automatic fallback.
+- **Scheduled check**: runs every 5 minutes in market hours (GitHub Actions).
 - **Telegram alerts**: one message per run, at most one alert per stock per day
   (plus one more if it goes from "near low" to "at low" the same day).
 
-Stack: Next.js 16, Supabase (Postgres), Yahoo Finance via `yahoo-finance2`, Telegram Bot API.
+Stack: Next.js 16, Supabase (Postgres), Upstox API + Yahoo Finance (`yahoo-finance2`), Telegram Bot API.
 
 ## How "3-month low" is decided
 
@@ -43,6 +44,25 @@ checked until you switch back.
 3. Open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and copy
    `message.chat.id`. That's your `TELEGRAM_CHAT_ID`.
    (For a group: add the bot to the group, post a message, and use the group's negative id.)
+
+### 2b. Upstox (optional, for real-time prices)
+Upstox access tokens expire every night (~3:30 AM IST), so the app asks for a new one
+each morning and you approve it with one tap.
+
+1. Open https://account.upstox.com/developer/apps and **Create new app**.
+   - **Redirect URL**: `https://<your-app>/login` (not used, but required)
+   - **Notifier/Postback URL**: `https://<your-app>/api/upstox/notify`
+     (must be your public deployed URL; Upstox can't reach localhost)
+2. Copy the **API Key** and **API Secret** into `UPSTOX_API_KEY` and `UPSTOX_API_SECRET`
+   (in `.env.local` and in Render).
+3. Every weekday at 08:30 IST the scheduled job sends you an approval request on
+   WhatsApp / the Upstox app. Approve it and Upstox sends the token to the app.
+   You can also press **Send Upstox approval request** on the page any time.
+4. Backup: on the Upstox developer page, **Generate** a token and use
+   **Paste token instead** on the watchlist page.
+
+If you don't approve on a given day, everything keeps working on Yahoo (delayed ~15 min).
+The bar above the search box shows which source is live.
 
 ### 3. Run locally
 ```bash
@@ -87,16 +107,19 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://your-app/api/check
 ```
 
 ## Security
-- Every page and API route needs the login (sign-in page at `/login`, 30-day session cookie). `/api/check` also
-  accepts `Authorization: Bearer <CRON_SECRET>`.
+- Every page and API route needs the login (sign-in page at `/login`, 30-day session cookie). `/api/check` and
+  `/api/upstox/request` also accept `Authorization: Bearer <CRON_SECRET>`.
+- `/api/upstox/notify` is public (Upstox calls it). It only accepts your API key's
+  `client_id` and checks the token with Upstox before saving it.
 - Supabase tables have row-level security on with no public policies, so only the
   server (service role key) can read or write them. Never expose that key to the browser.
 
 ## Notes and limits
-- **Data source**: Yahoo Finance is unofficial, may lag by ~15 minutes, and can
-  break or rate-limit without notice. Fine for personal use. For a product,
-  replace `checkStock()` and `searchIndianStocks()` in `lib/market.ts` with a
-  broker API (Upstox, Angel One SmartAPI, Dhan, Zerodha Kite Connect).
+- **Data source**: Upstox (`lib/upstox.ts`) when today's token is approved; otherwise
+  Yahoo Finance, which is unofficial, may lag by ~15 minutes, and can rate-limit.
+  Search still uses Yahoo; each stock's Upstox instrument key is looked up once and saved.
+- **"Instant"**: the page price refreshes every 5 s from Upstox. Telegram alerts,
+  signals and verdicts update on each scheduled check (every 5 min; GitHub can delay runs).
 - Market holidays need no special handling: no new candle means no new alert.
 - Not investment advice.
 
@@ -107,6 +130,9 @@ app/api/stocks/              list / add / remove stocks
 app/api/search/              stock search (NSE/BSE only)
 app/api/check/               the scheduled check
 app/api/telegram-test/       sends a test message
+app/api/quotes/              live prices for the page
+app/api/upstox/              token request, webhook (notify), manual token
+lib/upstox.ts                Upstox API client + token storage
 lib/market.ts                price data + 3-month-low logic
 lib/check.ts                 runs the check, de-duplicates, sends alerts
 lib/telegram.ts              Telegram sender

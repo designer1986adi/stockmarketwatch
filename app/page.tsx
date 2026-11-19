@@ -21,8 +21,138 @@ function statusText(s: StockRow): string {
   return s.status === "near_low" ? `Near low, ${pct}` : pct;
 }
 
+type UpstoxStatus = { configured: false } | { configured: true; live: boolean; expiresAt?: string; userId?: string };
+
+/** Swap in the live price (and its distance from the 3-month low) when we have one. */
+function withLive(s: StockRow, live: number | undefined): StockRow {
+  if (live == null || s.status === "error") return s;
+  const distance = s.low_3m ? ((live - s.low_3m) / s.low_3m) * 100 : s.distance_pct;
+  return { ...s, last_price: live, distance_pct: distance };
+}
+
+const LIVE_MS_UPSTOX = 5_000; // Upstox: real time, refresh every 5 s
+const LIVE_MS_YAHOO = 60_000; // Yahoo fallback: delayed anyway, refresh every minute
+
 function money(v: number | null): string {
   return v != null ? inr.format(v) : "—";
+}
+
+const fmt1 = (v: number | null | undefined, suffix = "") => (v == null ? "—" : `${v.toFixed(1)}${suffix}`);
+const signed = (v: number | null | undefined) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`);
+
+type Verdict = { kind: "buy" | "wait" | "no"; label: string; reason: string; next?: string };
+
+/**
+ * Buy  = 3+ of 4 signals AND price below its 52-week average (buying at a discount).
+ *        Never all at once: buy in 3 tranches.
+ *          1st 30%: valuation attractive (below 52W avg) and support holds
+ *          2nd 30%: trend reversal, holding above the 50 DMA
+ *          last 40%: quarterly earnings confirm recovery (check results yourself)
+ * Wait = 2 signals, or 3+ signals but price is above the 52-week average.
+ * No   = 0–1 signals (still falling / no sign of a bottom yet).
+ */
+function verdictFor(s: StockRow): Verdict | null {
+  const g = s.signals;
+  if (s.status === "error" || !g || g.base.rangePct === undefined || s.last_price == null) return null;
+  const vsAvg = s.avg_52w ? ((s.last_price - s.avg_52w) / s.avg_52w) * 100 : null;
+  const avgText =
+    vsAvg == null ? "52W avg n/a" : `${Math.abs(vsAvg).toFixed(1)}% ${vsAvg < 0 ? "below" : "above"} 52W avg`;
+  const belowAvg = vsAvg != null && vsAvg < 0;
+
+  if (g.score >= 3 && belowAvg) {
+    if (g.ma.held50) {
+      return {
+        kind: "buy",
+        label: "Buy 2nd 30%",
+        reason: `Tranche 2 of 3 · above 50 DMA · ${avgText}`,
+        next: "Last 40% after quarterly results confirm recovery",
+      };
+    }
+    return {
+      kind: "buy",
+      label: "Buy 1st 30%",
+      reason: `Tranche 1 of 3 · ${g.score}/4 signals · ${avgText}`,
+      next: "Next 30% once it holds above the 50 DMA",
+    };
+  }
+  if (g.score >= 3) return { kind: "wait", label: "Wait", reason: `${g.score}/4 signals, but ${avgText}` };
+  if (g.score === 2) return { kind: "wait", label: "Wait", reason: `2/4 signals · ${avgText}` };
+  return { kind: "no", label: "No", reason: `${g.score}/4 signals · no bottom yet` };
+}
+
+function VerdictCell({ s }: { s: StockRow }) {
+  const v = verdictFor(s);
+  if (!v) return <td className="sub">—</td>;
+  return (
+    <td className="verdict-cell">
+      <span className={`verdict ${v.kind}`}>{v.label}</span>
+      <div className="sub">{v.reason}</div>
+      {v.next && <div className="sub next">Next: {v.next}</div>}
+    </td>
+  );
+}
+
+/** One signal cell: ✓/– mark, the current value, and a short note under it. */
+function SignalCell({ ok, value, note, title }: { ok: boolean; value: string; note: string; title?: string }) {
+  return (
+    <td className={`sig ${ok ? "on" : "off"}`} title={title}>
+      <div className="val num">
+        <span className="mark" aria-hidden="true">{ok ? "✓" : "–"}</span>
+        <span className="sr">{ok ? "Met: " : "Not met: "}</span>
+        {value}
+      </div>
+      <div className="sub">{note}</div>
+    </td>
+  );
+}
+
+function SignalCells({ s }: { s: StockRow }) {
+  const g = s.signals;
+  if (!g || g.base.rangePct === undefined) {
+    return (
+      <td colSpan={6} className="sub">
+        Click &ldquo;Check prices now&rdquo; to calculate signals
+      </td>
+    );
+  }
+  const { base, ma, rsi, volume } = g;
+  return (
+    <>
+      <td className={`n score s${g.score}`}>
+        <strong className="num">{g.score}/4</strong>
+      </td>
+      <SignalCell
+        ok={base.ok}
+        value={`${fmt1(base.rangePct, "%")} range`}
+        note={`Low ${base.daysSinceLow}d ago · need ≥15d, ≤8%`}
+        title={base.detail}
+      />
+      <SignalCell
+        ok={!!ma.held50}
+        value={signed(ma.vs50)}
+        note={ma.dma50 != null ? `DMA ${inr.format(ma.dma50)}` : "Not enough data"}
+        title={ma.detail}
+      />
+      <SignalCell
+        ok={!!ma.held200}
+        value={signed(ma.vs200)}
+        note={ma.dma200 != null ? `DMA ${inr.format(ma.dma200)}` : "Not enough data"}
+        title={ma.detail}
+      />
+      <SignalCell
+        ok={rsi.ok}
+        value={`${fmt1(rsi.value)}${rsi.divergence ? " ↗" : ""}`}
+        note={`30d low ${fmt1(rsi.min30d)} · ${rsi.detail}`}
+        title={rsi.detail}
+      />
+      <SignalCell
+        ok={volume.ok}
+        value={volume.bestMult != null ? `${volume.bestMult.toFixed(1)}×` : "—"}
+        note={volume.detail}
+        title="Biggest green-day volume vs 20-day average, last 10 days. Need 1.5× within 5% of the 3-month low."
+      />
+    </>
+  );
 }
 
 // If the session has expired, go back to the login page.
@@ -46,6 +176,12 @@ export default function Home() {
   const [notice, setNotice] = useState<Notice>(null);
   const [searchState, setSearchState] = useState<"idle" | "searching" | "done" | "error">("idle");
   const searchSeq = useRef(0);
+  const [live, setLive] = useState<Record<string, number>>({});
+  const [liveSource, setLiveSource] = useState<"upstox" | "yahoo" | null>(null);
+  const [liveAt, setLiveAt] = useState<string | null>(null);
+  const [upstox, setUpstox] = useState<UpstoxStatus | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
+  const [showTokenBox, setShowTokenBox] = useState(false);
 
   const load = useCallback(async () => {
     const res = await api("/api/stocks", { cache: "no-store" });
@@ -63,6 +199,46 @@ export default function Home() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Live prices: every 5 s from Upstox, or every minute from Yahoo. Paused while the tab is hidden.
+  const pollQuotes = useCallback(async () => {
+    try {
+      const res = await api("/api/quotes", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      setLive(data.prices ?? {});
+      setLiveSource(data.source);
+      setLiveAt(data.at);
+      setUpstox(data.upstox);
+      return data.source as "upstox" | "yahoo";
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!loaded || stocks.length === 0) return;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      const src = document.visibilityState === "visible" ? await pollQuotes() : liveSource;
+      if (!stop) timer = setTimeout(tick, src === "upstox" ? LIVE_MS_UPSTOX : LIVE_MS_YAHOO);
+    };
+    tick();
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timer);
+        tick();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, stocks.length, pollQuotes]);
 
   // Search as you type (debounced)
   useEffect(() => {
@@ -140,6 +316,35 @@ export default function Home() {
     window.location.replace("/login");
   }
 
+  async function requestUpstox() {
+    setBusy("upx");
+    const res = await api("/api/upstox/request?force=1", { method: "POST" });
+    const data = await res.json();
+    setNotice(
+      res.ok
+        ? { text: "Approval request sent. Approve it on WhatsApp or in the Upstox app, then wait a few seconds." }
+        : { text: data.error, bad: true },
+    );
+    setBusy(null);
+  }
+
+  async function saveToken() {
+    setBusy("upx");
+    const res = await api("/api/upstox/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: tokenInput }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setTokenInput("");
+      setShowTokenBox(false);
+      setNotice({ text: "Upstox connected. Prices are now live." });
+      await pollQuotes();
+    } else setNotice({ text: data.error, bad: true });
+    setBusy(null);
+  }
+
   async function testTelegram() {
     setBusy("tg");
     const res = await api("/api/telegram-test", { method: "POST" });
@@ -172,6 +377,62 @@ export default function Home() {
         <p className={`notice${notice.bad ? " bad" : ""}`} role="status">
           {notice.text}
         </p>
+      )}
+
+      {upstox && (
+        <div className={`feed ${liveSource === "upstox" ? "on" : "off"}`} role="status">
+          <span className="dot" aria-hidden="true" />
+          {liveSource === "upstox" ? (
+            <span>
+              <b>Live · Upstox</b> real-time prices, refreshing every 5 s
+              {liveAt && <> · updated {new Date(liveAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })}</>}
+              {upstox.configured && upstox.expiresAt && (
+                <> · token valid until {when.format(new Date(upstox.expiresAt))}</>
+              )}
+            </span>
+          ) : !upstox.configured ? (
+            <span>
+              <b>Yahoo Finance</b> (up to 15 min delay). Upstox isn&apos;t set up: add UPSTOX_API_KEY and
+              UPSTOX_API_SECRET (see README).
+            </span>
+          ) : (
+            <>
+              <span>
+                <b>Yahoo Finance</b> (up to 15 min delay). Upstox isn&apos;t approved today.
+              </span>
+              <span className="feed-actions">
+                <button onClick={requestUpstox} disabled={busy !== null}>
+                  {busy === "upx" ? "Sending…" : "Send Upstox approval request"}
+                </button>
+                <button className="link" onClick={() => setShowTokenBox((v) => !v)}>
+                  Paste token instead
+                </button>
+              </span>
+              {showTokenBox && (
+                <form
+                  className="token-box"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    saveToken();
+                  }}
+                >
+                  <label htmlFor="upx-token" className="sr">Upstox access token</label>
+                  <input
+                    id="upx-token"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Access token from Upstox developer dashboard"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                  />
+                  <button className="primary" disabled={busy !== null || !tokenInput.trim()}>
+                    Save
+                  </button>
+                </form>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       <div className="search">
@@ -220,20 +481,37 @@ export default function Home() {
           </div>
         )}
         {stocks.length > 0 && (
+          <div className="rule" role="note">
+            <strong>Buy rule: never put 100% in at one price near a 52-week low.</strong> Buy in 3 tranches:
+            <ol>
+              <li><b>30%</b> when valuation looks attractive (below 52-week average) and support holds</li>
+              <li><b>30%</b> after a trend reversal above the 50-day moving average</li>
+              <li><b>40%</b> once quarterly earnings confirm recovery (check results yourself)</li>
+            </ol>
+          </div>
+        )}
+        {stocks.length > 0 && (
           <div className="list table-wrap">
             <table className="stocks">
               <thead>
                 <tr>
                   <th scope="col">Stock</th>
+                  <th scope="col" title="Buy = 3+ signals and price below 52-week average, in 3 tranches (30% / 30% above 50 DMA / 40% after earnings). Wait = 2 signals, or 3+ but above the average. No = 0–1 signals.">Verdict</th>
                   <th scope="col" className="n">Current price</th>
                   <th scope="col" className="n">52-week low</th>
                   <th scope="col" className="n">52-week average</th>
                   <th scope="col">vs 3-month low</th>
+                  <th scope="col" className="n" title="How many of the 4 reversal signals are met (50 or 200 DMA counts as one)">Signals</th>
+                  <th scope="col" title="No new 3-month low for 3 weeks, trading in a tight range">Base</th>
+                  <th scope="col" title="Price vs 50-day average. ✓ = last 3 closes above it">vs 50 DMA</th>
+                  <th scope="col" title="Price vs 200-day average. ✓ = last 3 closes above it">vs 200 DMA</th>
+                  <th scope="col" title="14-day RSI. ✓ = dipped below 30 in last 30 days, now back between 30 and 50. ↗ = higher RSI low (divergence)">RSI</th>
+                  <th scope="col" title="Biggest green-day volume vs 20-day average in the last 10 days">Volume</th>
                   <th scope="col"><span className="sr">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
-                {stocks.map((s) => (
+                {stocks.map((row) => withLive(row, live[row.id])).map((s) => (
                   <tr key={s.id} className={s.status ?? ""}>
                     <th scope="row" className="who">
                       <strong>
@@ -241,13 +519,18 @@ export default function Home() {
                       </strong>
                       <span title={s.name ?? ""}>{s.name}</span>
                     </th>
-                    <td className="n num strong">{money(s.last_price)}</td>
+                    <VerdictCell s={s} />
+                    <td className="n num strong">
+                      {money(s.last_price)}
+                      {live[s.id] != null && liveSource === "upstox" && <span className="live-dot" title="Live" />}
+                    </td>
                     <td className="n num">{money(s.low_52w)}</td>
                     <td className="n num">{money(s.avg_52w)}</td>
                     <td>
                       <div className={`status ${s.status ?? ""}`}>{statusText(s)}</div>
                       {s.low_3m != null && <div className="sub num">3M low {inr.format(s.low_3m)}</div>}
                     </td>
+                    <SignalCells s={s} />
                     <td className="n">
                       <button
                         className="remove"
@@ -286,7 +569,8 @@ export default function Home() {
       </section>
 
       <p className="foot">
-        Prices from Yahoo Finance, which can lag the exchange by up to 15 minutes. Not investment advice.
+        Prices from Upstox (real time) when connected, otherwise Yahoo Finance, which can lag by up to 15 minutes.
+        Signals and verdicts update with each scheduled check (every 5 minutes in market hours). Not investment advice.
       </p>
     </main>
   );

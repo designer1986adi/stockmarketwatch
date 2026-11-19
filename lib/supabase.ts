@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Signals } from "@/lib/signals";
 
 let client: SupabaseClient | null = null;
 
@@ -22,6 +23,9 @@ export type StockRow = {
   high_3m: number | null;
   low_52w: number | null;
   avg_52w: number | null;
+  signals: Signals | null;
+  upstox_key: string | null;     // e.g. NSE_EQ|INE002A01018
+  data_source: "upstox" | "yahoo" | null;
   status: "at_low" | "near_low" | "ok" | "error" | null;
   distance_pct: number | null;
   last_checked_at: string | null;
