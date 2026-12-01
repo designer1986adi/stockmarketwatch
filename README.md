@@ -61,6 +61,10 @@ each morning and you approve it with one tap.
 4. Backup: on the Upstox developer page, **Generate** a token and use
    **Paste token instead** on the watchlist page.
 
+**Easier: Analytics Token.** On the Upstox developer page, generate an **Analytics Token**
+(read-only, valid about a year) and set it as `UPSTOX_ANALYTICS_TOKEN`. When it's set, the
+app uses it for all prices and skips the daily approval. Steps 1–4 above become optional.
+
 If you don't approve on a given day, everything keeps working on Yahoo (delayed ~15 min).
 The bar above the search box shows which source is live.
 

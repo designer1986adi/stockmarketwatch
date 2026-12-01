@@ -4,6 +4,10 @@ import { db } from "@/lib/supabase";
 // expires every night (~3:30 AM IST). Each morning the app asks for a new one
 // (requestUpstoxToken); you approve it on WhatsApp / the Upstox app, and Upstox
 // posts the token to /api/upstox/notify. Without a valid token the app uses Yahoo.
+//
+// Simpler option: an Upstox Analytics Token (UPSTOX_ANALYTICS_TOKEN). It is read-only
+// (market data only) and lasts about a year, so no daily approval is needed. When it is
+// set and not expired it is used first; the daily token is the fallback.
 
 const API = "https://api.upstox.com";
 const TOKEN_KEY = "upstox_token";
@@ -15,7 +19,23 @@ export type UpstoxStatus =
   | { configured: true; live: boolean; expiresAt?: string; userId?: string };
 
 export function upstoxConfigured(): boolean {
-  return Boolean(process.env.UPSTOX_API_KEY && process.env.UPSTOX_API_SECRET);
+  return Boolean(analyticsToken() || (process.env.UPSTOX_API_KEY && process.env.UPSTOX_API_SECRET));
+}
+
+/** The long-lived analytics token from the env, if set and not expired (reads the JWT `exp`). */
+function analyticsToken(): { token: string; expiresAt?: string } | null {
+  const token = process.env.UPSTOX_ANALYTICS_TOKEN?.trim();
+  if (!token) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+    if (typeof payload.exp === "number") {
+      if (payload.exp * 1000 <= Date.now() + 60_000) return null;
+      return { token, expiresAt: new Date(payload.exp * 1000).toISOString() };
+    }
+  } catch {
+    // not a readable JWT: use it anyway and let Upstox decide
+  }
+  return { token };
 }
 
 // Cache the token in memory for a minute so price polling doesn't hit the DB every time.
@@ -32,6 +52,8 @@ async function readToken(): Promise<StoredToken | null> {
 
 /** The current access token, or null if missing / expired / Upstox not set up. */
 export async function upstoxToken(): Promise<string | null> {
+  const analytics = analyticsToken();
+  if (analytics) return analytics.token;
   if (!upstoxConfigured()) return null;
   try {
     const t = await readToken();
@@ -44,6 +66,8 @@ export async function upstoxToken(): Promise<string | null> {
 
 export async function upstoxStatus(): Promise<UpstoxStatus> {
   if (!upstoxConfigured()) return { configured: false };
+  const analytics = analyticsToken();
+  if (analytics) return { configured: true, live: true, expiresAt: analytics.expiresAt };
   const t = await readToken().catch(() => null);
   const live = !!t && new Date(t.expires_at).getTime() > Date.now() + 60_000;
   return { configured: true, live, expiresAt: t?.expires_at, userId: t?.user_id };
