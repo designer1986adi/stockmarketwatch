@@ -236,6 +236,12 @@ h2 { font-size: 1.125rem; margin: 0 0 12px; }
 .stocks td.strong { font-weight: 600; }
 .stocks tr.at_low > :first-child { box-shadow: inset 4px 0 0 var(--low); }
 .stocks tr.near_low > :first-child { box-shadow: inset 4px 0 0 var(--near); }
+/* 52-week low: green = at or below it, orange = within NEAR_LOW_PCT above it */
+.stocks tr.w52-below > * { background: var(--ok-soft); }
+.stocks tr.w52-near > * { background: var(--near-soft); }
+.stocks tr.w52-below .w52 { color: var(--ok); font-weight: 600; }
+.stocks tr.w52-near .w52 { color: var(--near); font-weight: 600; }
+.w52-tag { font-size: 0.75rem; font-weight: 600; }
 .who { font-weight: 400; max-width: 240px; }
 .who strong { display: block; font-size: 1rem; white-space: nowrap; }
 .who strong small { color: var(--muted); font-weight: 500; font-size: 0.75rem; }

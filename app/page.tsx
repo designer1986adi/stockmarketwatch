@@ -21,6 +21,15 @@ function statusText(s: StockRow): string {
   return s.status === "near_low" ? `Near low, ${pct}` : pct;
 }
 
+/** Where the price sits against the 52-week low: "below" = at or under it (new low), "near" = within nearPct above. */
+function vs52w(s: StockRow, nearPct: number): { kind: "below" | "near" | null; pct: number | null } {
+  if (s.last_price == null || !s.low_52w || s.status === "error") return { kind: null, pct: null };
+  const pct = ((s.last_price - s.low_52w) / s.low_52w) * 100;
+  if (pct <= 0) return { kind: "below", pct };
+  if (nearPct > 0 && pct <= nearPct) return { kind: "near", pct };
+  return { kind: null, pct };
+}
+
 type UpstoxStatus = { configured: false } | { configured: true; live: boolean; expiresAt?: string; userId?: string };
 
 /** Swap in the live price (and its distance from the 3-month low) when we have one. */
@@ -170,6 +179,7 @@ export default function Home() {
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [exchanges, setExchanges] = useState<string[]>(["NSE", "BSE"]);
+  const [nearLowPct, setNearLowPct] = useState(2);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -192,6 +202,7 @@ export default function Home() {
       setStocks(data.stocks);
       setAlerts(data.alerts);
       if (data.exchanges) setExchanges(data.exchanges);
+      if (typeof data.nearLowPct === "number") setNearLowPct(data.nearLowPct);
     }
     setLoaded(true);
   }, []);
@@ -511,8 +522,10 @@ export default function Home() {
                 </tr>
               </thead>
               <tbody>
-                {stocks.map((row) => withLive(row, live[row.id])).map((s) => (
-                  <tr key={s.id} className={s.status ?? ""}>
+                {stocks.map((row) => withLive(row, live[row.id])).map((s) => {
+                  const w = vs52w(s, nearLowPct);
+                  return (
+                  <tr key={s.id} className={[s.status ?? "", w.kind ? `w52-${w.kind}` : ""].join(" ").trim()}>
                     <th scope="row" className="who">
                       <strong>
                         {ticker(s.symbol)} <small>{s.exchange}</small>
@@ -524,7 +537,11 @@ export default function Home() {
                       {money(s.last_price)}
                       {live[s.id] != null && liveSource === "upstox" && <span className="live-dot" title="Live" />}
                     </td>
-                    <td className="n num">{money(s.low_52w)}</td>
+                    <td className="n num w52">
+                      {money(s.low_52w)}
+                      {w.kind === "below" && <div className="w52-tag">At / below 52W low</div>}
+                      {w.kind === "near" && <div className="w52-tag">{w.pct!.toFixed(1)}% above 52W low</div>}
+                    </td>
                     <td className="n num">{money(s.avg_52w)}</td>
                     <td>
                       <div className={`status ${s.status ?? ""}`}>{statusText(s)}</div>
@@ -542,7 +559,8 @@ export default function Home() {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

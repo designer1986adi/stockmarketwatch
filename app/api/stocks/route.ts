@@ -18,7 +18,8 @@ export async function GET(req: Request) {
   ]);
   if (stocks.error) return NextResponse.json({ error: stocks.error.message }, { status: 500 });
   if (alerts.error) return NextResponse.json({ error: alerts.error.message }, { status: 500 });
-  return NextResponse.json({ stocks: stocks.data, alerts: alerts.data, exchanges: exchangesFromEnv() });
+  const nearLowPct = Math.max(0, Number(process.env.NEAR_LOW_PCT ?? "2") || 0);
+  return NextResponse.json({ stocks: stocks.data, alerts: alerts.data, exchanges: exchangesFromEnv(), nearLowPct });
 }
 
 export async function POST(req: Request) {
